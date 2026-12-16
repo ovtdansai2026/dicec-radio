@@ -1445,13 +1445,37 @@
             speechSynthesis.addEventListener('voiceschanged', updateSpeechStatusUI);
         }
 
+        const ttsCache = {};
+        async function fetchSoundOfTextUrl(text) {
+            if (ttsCache[text]) return ttsCache[text];
+            const res = await fetch('https://api.soundoftext.com/sounds', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ engine: 'Google', data: { text, voice: 'th-TH' } })
+            });
+            if (!res.ok) throw new Error('TTS POST ' + res.status);
+            const data = await res.json();
+            if (!data || !data.success || !data.id) throw new Error('TTS invalid response');
+            for (let attempt = 0; attempt < 6; attempt++) {
+                await new Promise(r => setTimeout(r, attempt === 0 ? 350 : 400));
+                const stRes = await fetch(`https://api.soundoftext.com/sounds/${data.id}`);
+                if (stRes.ok) {
+                    const st = await stRes.json();
+                    if (st.status === 'Done' && st.location) {
+                        ttsCache[text] = st.location;
+                        return st.location;
+                    }
+                    if (st.status === 'Error') throw new Error(st.message || 'TTS error');
+                }
+            }
+            const fallbackUrl = `https://files.soundoftext.com/${data.id}.mp3`;
+            ttsCache[text] = fallbackUrl;
+            return fallbackUrl;
+        }
+
         function playOnlineThaiTTS(text) {
-            return new Promise(res => {
-                const urls = [
-                    `https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=th&client=gtx&q=${encodeURIComponent(text)}`,
-                    `https://translate.google.com/translate_tts?ie=UTF-8&tl=th&client=tw-ob&q=${encodeURIComponent(text)}`
-                ];
-                let idx = 0, a = null, settled = false;
+            return new Promise(async res => {
+                let a = null, settled = false;
                 const fin = () => {
                     if (settled) return;
                     settled = true;
@@ -1459,20 +1483,22 @@
                     if (a) { try { a.pause(); a.removeAttribute('src'); } catch (e) {} }
                     res();
                 };
-                const tm = setTimeout(fin, 9000);
+                const tm = setTimeout(fin, 12000);
                 stopFn = fin;
 
-                function tryNext() {
-                    if (settled || idx >= urls.length) { fin(); return; }
+                try {
+                    const mp3Url = await fetchSoundOfTextUrl(text);
+                    if (settled) return;
                     a = new Audio();
-                    a.referrerPolicy = 'no-referrer';
                     a.volume = cfg.vol / 100;
-                    a.src = urls[idx++];
+                    a.src = mp3Url;
                     a.onended = fin;
-                    a.onerror = () => tryNext();
-                    a.play().catch(() => tryNext());
+                    a.onerror = fin;
+                    a.play().catch(fin);
+                } catch (err) {
+                    console.warn('Online Thai TTS error:', err);
+                    fin();
                 }
-                tryNext();
             });
         }
 
@@ -1481,34 +1507,50 @@
                 if (!cfg.sp) return res();
                 const tv = getThaiVoice();
                 if (tv && window.speechSynthesis) {
-                    let settled = false;
+                    let settled = false, started = false;
                     const u = new SpeechSynthesisUtterance(t);
                     u.voice = tv;
                     u.lang = tv.lang || 'th-TH';
                     u.volume = cfg.vol / 100;
                     u.rate = 0.95;
-                    const tm = setTimeout(() => { if (!settled) { settled = true; res(); } }, 9000);
-                    u.onend = () => {
+
+                    const fallbackToOnline = () => {
                         if (settled) return;
-                        settled = true; clearTimeout(tm); res();
-                    };
-                    u.onerror = () => {
-                        if (settled) return;
-                        settled = true; clearTimeout(tm);
+                        settled = true;
+                        clearTimeout(tm); clearTimeout(startWatch);
+                        try { speechSynthesis.cancel(); } catch (e) {}
                         playOnlineThaiTTS(t).then(res);
                     };
+
+                    const tm = setTimeout(() => { if (!settled) { settled = true; clearTimeout(startWatch); res(); } }, 9500);
+                    // หากเบราว์เซอร์ไม่เริ่มพูดภายใน 1.8 วินาที ให้สลับไปใช้เสียงออนไลน์ทันที
+                    const startWatch = setTimeout(() => { if (!started && !settled) fallbackToOnline(); }, 1800);
+
+                    u.onstart = () => { started = true; clearTimeout(startWatch); };
+                    u.onend = () => {
+                        if (settled) return;
+                        settled = true; clearTimeout(tm); clearTimeout(startWatch); res();
+                    };
+                    u.onerror = fallbackToOnline;
                     stopFn = () => {
                         if (settled) return;
-                        settled = true; clearTimeout(tm);
+                        settled = true; clearTimeout(tm); clearTimeout(startWatch);
                         try { speechSynthesis.cancel(); } catch (e) {}
                         res();
                     };
+
                     try {
                         speechSynthesis.cancel();
-                        speechSynthesis.speak(u);
+                        // หน่วงเวลา 70ms หลัง cancel() เพื่อแก้บั๊ก Chrome ที่กลืนคำพูด
+                        setTimeout(() => {
+                            if (settled) return;
+                            try {
+                                if (speechSynthesis.paused) speechSynthesis.resume();
+                                speechSynthesis.speak(u);
+                            } catch (e) { fallbackToOnline(); }
+                        }, 70);
                     } catch (e) {
-                        settled = true; clearTimeout(tm);
-                        playOnlineThaiTTS(t).then(res);
+                        fallbackToOnline();
                     }
                 } else {
                     playOnlineThaiTTS(t).then(res);
@@ -1554,7 +1596,8 @@
                     fr = document.createElement('iframe');
                     fr.allow = 'autoplay; encrypted-media';
                     fr.referrerPolicy = 'strict-origin-when-cross-origin';
-                    fr.src = 'https://www.youtube.com/embed/' + L.yt + '?autoplay=1&enablejsapi=1&playsinline=1&rel=0' + (location.protocol.startsWith('http') ? '&origin=' + encodeURIComponent(location.origin) : '');
+                    const sep = L.yt.includes('?') ? '&' : '?';
+                    fr.src = 'https://www.youtube.com/embed/' + L.yt + sep + 'autoplay=1&enablejsapi=1&playsinline=1&rel=0' + (location.protocol.startsWith('http') ? '&origin=' + encodeURIComponent(location.origin) : '');
                     ytCb = d => {
                         const s = d.event === 'onStateChange' ? d.info : d.info && d.info.playerState;
                         if (d.event === 'onError') return fin(false);
@@ -1900,7 +1943,14 @@
             const m = u.hostname.replace(/^www\.|^m\.|^music\./, '');
             let id = '';
             if (m === 'youtu.be') id = u.pathname.slice(1);
-            else if (m === 'youtube.com') id = u.searchParams.get('v') || (u.pathname.match(/^\/(?:shorts|embed|live)\/([^/?]+)/) || [])[1] || '';
+            else if (m === 'youtube.com') {
+                if (u.pathname === '/embed/live_stream' && /^UC[\w-]{22}$/.test(u.searchParams.get('channel') || '')) {
+                    return 'live_stream?channel=' + u.searchParams.get('channel');
+                }
+                const chMatch = u.pathname.match(/^\/channel\/(UC[\w-]{22})\/live/);
+                if (chMatch) return 'live_stream?channel=' + chMatch[1];
+                id = u.searchParams.get('v') || (u.pathname.match(/^\/(?:shorts|embed|live)\/([^/?]+)/) || [])[1] || '';
+            }
             return /^[\w-]{11}$/.test(id) ? id : '';
         }
 
