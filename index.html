@@ -1163,14 +1163,17 @@
             if (!raw || typeof raw !== 'object') return out;
             for (let d = 0; d < 7; d++) {
                 const arr = Array.isArray(raw[d]) ? raw[d] : (raw[d] ? Object.values(raw[d]) : []);
-                out[d] = arr.map(item => ({
-                    ...item,
-                    type: item.type || 'bell',
-                    songs: Array.isArray(item.songs) ? item.songs : (item.songs ? Object.values(item.songs) : []),
-                    pre: item.pre || '',
-                    post: item.post || '',
-                    cooldown: item.cooldown || 1
-                }));
+                out[d] = arr
+                    .filter(item => item && typeof item === 'object' && /^\d{2}:\d{2}$/.test(item.time || ''))
+                    .map(item => ({
+                        ...item,
+                        id: item.id ? String(item.id) : uid(),
+                        type: item.type || 'bell',
+                        songs: Array.isArray(item.songs) ? item.songs : (item.songs ? Object.values(item.songs) : []),
+                        pre: item.pre || '',
+                        post: item.post || '',
+                        cooldown: item.cooldown || 1
+                    }));
             }
             return out;
         }
@@ -1754,10 +1757,11 @@
         }
 
         function rList() {
-            const L = (sch[day] || []).slice().sort((a, b) => a.time.localeCompare(b.time));
+            const L = (sch[day] || []).slice().sort((a, b) => (a.time || '').localeCompare(b.time || ''));
             $('#cnt').textContent = `${L.length} / ${Object.values(sch).reduce((n, a) => n + a.length, 0)} รายการ`;
             $('#em').style.display = L.length ? 'none' : 'grid';
             $('#tb').innerHTML = L.map(x => {
+                if (!x.id) x.id = uid();
                 const isRadio = x.type === 'radio';
                 const badge = isRadio
                     ? `<span class="type-badge type-radio">📻 ช่วงขอเพลง</span>`
@@ -1765,11 +1769,11 @@
                 const detail = isRadio
                     ? `เปิดรับคิว LINE Bot (ดีเลย์ ${x.cooldown || 1} น.)`
                     : (esc((x.songs || []).map(s => s.name).join(', ')) || '—');
-                return `<tr data-i="${x.id}" class="${x.id === sel ? 'on' : ''}"${x.off ? ' style="opacity:.5"' : ''}>
-                    <td><input type="checkbox" data-on="${x.id}" ${x.off ? '' : 'checked'}></td>
+                return `<tr data-i="${esc(x.id)}" class="${String(x.id) === String(sel) ? 'on' : ''}"${x.off ? ' style="opacity:.5"' : ''}>
+                    <td><input type="checkbox" data-on="${esc(x.id)}" ${x.off ? '' : 'checked'}></td>
                     <td>${badge}</td>
-                    <td class="t">${x.time}</td>
-                    <td class="t">${x.end || '—'}</td>
+                    <td class="t">${esc(x.time || '—')}</td>
+                    <td class="t">${esc(x.end || '—')}</td>
                     <td>${detail}</td>
                     <td>${esc(nm(x.pre)) || '—'}</td>
                     <td>${esc(nm(x.post)) || '—'}</td>
@@ -1912,7 +1916,7 @@
 
         $('#bDel').onclick = () => {
             if (!sel) { status('เลือกรายการที่ต้องการลบก่อน'); return; }
-            sch[day] = sch[day].filter(x => x.id !== sel);
+            sch[day] = sch[day].filter(x => String(x.id) !== String(sel));
             sel = null; save(); rList();
         };
 
