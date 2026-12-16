@@ -23,6 +23,9 @@
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 
+    <!-- HLS.js for 24/7 Live Radio (.m3u8) -->
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+
     <style>
         :root {
             --nav: #0c1322;
@@ -1580,10 +1583,11 @@
 
         function playLink(L) {
             return new Promise(res => {
-                let tm, lim, fr, a, done = false, started = false;
+                let tm, lim, fr, a, hls = null, done = false, started = false;
                 const fin = ok => {
                     if (done) return; done = true;
                     clearTimeout(tm); clearTimeout(lim);
+                    if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
                     if (a) { a.pause(); a.removeAttribute('src'); a.load(); }
                     if (fr) { fr.remove(); ytCb = null; }
                     mpHide(); stopFn = null;
@@ -1611,15 +1615,25 @@
                     mpShow(L.name, fr);
                     tm = setTimeout(() => { if (!started) fin(false); }, 15000);
                 } else {
-                    const au = /\.(mp3|aac|m4a|ogg|oga|wav|flac|opus)(\?|$)/i.test(L.url);
+                    const isHls = /\.m3u8(\?|$)/i.test(L.url);
+                    const au = /\.(mp3|aac|m4a|ogg|oga|wav|flac|opus|m3u8)(\?|$)/i.test(L.url);
                     a = document.createElement('video');
-                    a.playsInline = true; a.src = L.url; a.volume = cfg.vol / 100;
+                    a.playsInline = true; a.volume = cfg.vol / 100;
                     mpShow(L.name, a, au);
                     a.onloadedmetadata = () => { if (!a.videoWidth) MP.classList.add('aud'); };
                     a.onended = () => fin(true);
                     a.onerror = () => fin(false);
                     tm = setTimeout(() => { if (a.paused) fin(false); }, 15000);
-                    a.play().catch(() => fin(false));
+                    if (isHls && window.Hls && Hls.isSupported()) {
+                        hls = new Hls({ enableWorker: true });
+                        hls.loadSource(L.url);
+                        hls.attachMedia(a);
+                        hls.on(Hls.Events.MANIFEST_PARSED, () => { a.play().catch(() => fin(false)); });
+                        hls.on(Hls.Events.ERROR, (ev, data) => { if (data && data.fatal) fin(false); });
+                    } else {
+                        a.src = L.url;
+                        a.play().catch(() => fin(false));
+                    }
                 }
             });
         }
