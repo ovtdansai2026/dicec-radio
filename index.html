@@ -830,11 +830,17 @@
                         <input type="text" id="modalSearchInput" onkeydown="if(event.key === 'Enter') executeSearch()" placeholder="พิมพ์ชื่อเพลง หรือ วางลิงก์ YouTube (กด Enter เพื่อค้นหา)..." class="flex-grow bg-slate-800 border border-slate-600 rounded-xl px-4 py-2 text-white focus:outline-none focus:border-blue-500 text-sm sm:text-base">
                         <button type="button" onclick="executeSearch()" class="bg-blue-600 hover:bg-blue-500 border-0 text-white px-4 py-2 rounded-xl text-sm sm:text-base font-medium active:scale-95 cursor-pointer">ค้นหา</button>
                     </div>
-                    <div id="quickAddBtnRow" class="hidden flex justify-between items-center pt-1 text-xs text-gray-400">
-                        <span>หรือเพิ่มเพลงทันที:</span>
-                        <button type="button" onclick="quickAddCurrentInput()" class="bg-emerald-600 hover:bg-emerald-500 border-0 text-white px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1 active:scale-95 shadow transition-all cursor-pointer">
-                            ➕ เพิ่มชื่อเพลงนี้เข้าคิวทันที
-                        </button>
+                    <div class="flex justify-between items-center pt-0.5 text-xs text-gray-400 flex-wrap gap-2">
+                        <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+                            <input type="checkbox" id="hideKaraokeCb" checked class="accent-blue-500" onchange="if(document.getElementById('modalSearchInput').value.trim()) executeSearch()">
+                            <span>ซ่อนคาราโอเกะ / ดนตรีเปล่า</span>
+                        </label>
+                        <div id="quickAddBtnRow" class="hidden flex items-center gap-2">
+                            <span>หรือ:</span>
+                            <button type="button" onclick="quickAddCurrentInput()" class="bg-emerald-600 hover:bg-emerald-500 border-0 text-white px-3 py-1 rounded-xl font-semibold flex items-center gap-1 active:scale-95 shadow transition-all cursor-pointer">
+                                ➕ เพิ่มชื่อเพลงนี้เข้าคิวทันที
+                            </button>
+                        </div>
                     </div>
                 </div>
                 <div id="searchResultsContainer" class="p-4 overflow-y-auto custom-scrollbar flex-grow space-y-3 min-h-[250px]">
@@ -2260,6 +2266,32 @@
             }
         }
 
+        const KARAOKE_RE = /คาราโอเกะ|karaoke|instrumental|backing\s*track|no\s*vocal|minus\s*one|midi|ตัดเสียงร้อง|ไม่มีเสียงร้อง|ซาวด์ดนตรี|ดนตรีอย่างเดียว|nightcore|sped\s*up|8d\s*audio/i;
+
+        function isKaraokeTitle(title, channel = '') {
+            return KARAOKE_RE.test((title || '') + ' ' + (channel || ''));
+        }
+
+        function scoreMusicItem(item) {
+            const t = item?.snippet?.title || '';
+            const c = item?.snippet?.channelTitle || '';
+            const tc = t + ' ' + c;
+            let s = 0;
+            if (/official\s*mv|official\s*music\s*video|official\s*audio|official\s*video|\bmv\b/i.test(tc)) s += 4;
+            if (/\s-\sTopic$/i.test(c) || /official|gmm|rs\b|genierock|whattheduck|boxx|wayfer|แกรมมี่|อาร์สยาม/i.test(c)) s += 3;
+            if (/audio|lyric|เนื้อเพลง/i.test(t)) s += 1;
+            if (/cover|reaction|\blive\b|ร้องสด|สอนเล่น|คอร์ด/i.test(t)) s -= 2;
+            return s;
+        }
+
+        function pickBestMusicItem(items, rawQuery = '') {
+            if (!items || items.length === 0) return null;
+            const allowKaraoke = isKaraokeTitle(rawQuery);
+            const filtered = allowKaraoke ? items : items.filter(it => !isKaraokeTitle(it?.snippet?.title, it?.snippet?.channelTitle));
+            const pool = filtered.length > 0 ? filtered : items;
+            return pool.slice().sort((a, b) => scoreMusicItem(b) - scoreMusicItem(a))[0];
+        }
+
         async function playRandomBGM() {
             const autoPlay = document.getElementById('autoPlayNext').checked;
             if (!isDjReady || !autoPlay || isVipMode || isDjOverlayHidden()) return;
@@ -2277,10 +2309,11 @@
             renderUI();
             document.getElementById('c_song').innerText = "กำลังค้นหาคลิป: " + randomSongTitle + "...";
 
-            const data = await fetchYouTubeSearch(randomSongTitle, 1);
+            const data = await fetchYouTubeSearch(randomSongTitle, 5);
             if (myToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) return;
-            if (data && data.items && data.items.length > 0) {
-                const vid = data.items[0].id.videoId;
+            const best = (data && data.items) ? pickBestMusicItem(data.items, randomSongTitle) : null;
+            if (best && best.id && best.id.videoId) {
+                const vid = best.id.videoId;
                 currentVipSong.videoId = vid;
                 loadVideoToPlayer(vid, null, myToken);
             } else {
@@ -2522,17 +2555,24 @@
             if (directVideoId) { selectVideo(directVideoId, query, ""); return; }
 
             container.innerHTML = `<div class="text-center text-yellow-400 py-6">กำลังค้นหาใน YouTube...</div>`;
-            const data = await fetchYouTubeSearch(query, 5);
+            const data = await fetchYouTubeSearch(query, 8);
             if (!data) { container.innerHTML = `<p class="text-center text-red-400 py-4">เกิดข้อผิดพลาดในการเชื่อมต่อ กรุณาลองใหม่</p>`; return; }
             if (data.error) { container.innerHTML = `<div class="p-3 bg-red-500/20 border border-red-500/50 rounded-xl text-red-300 text-xs"><strong>ข้อผิดพลาดจาก YouTube:</strong> ${data.error.message}</div>`; return; }
             if (!data.items || data.items.length === 0) { container.innerHTML = `<p class="text-center text-gray-400 py-6">ไม่พบผลการค้นหา ลองพิมพ์ชื่อเพลงอื่นดูครับ</p>`; return; }
 
-            searchResultsData = data.items;
+            const hideKaraoke = document.getElementById('hideKaraokeCb')?.checked && !isKaraokeTitle(query);
+            let items = hideKaraoke
+                ? data.items.filter(it => !isKaraokeTitle(it?.snippet?.title, it?.snippet?.channelTitle))
+                : data.items.slice();
+            if (items.length === 0) items = data.items.slice();
+            items.sort((a, b) => scoreMusicItem(b) - scoreMusicItem(a));
+
+            searchResultsData = items;
             container.innerHTML = '';
             const btnText = isAddQueueMode ? "➕ เพิ่มเข้าคิว" : "เลือกคลิปนี้";
             const btnBg = isAddQueueMode ? "bg-emerald-600 hover:bg-emerald-500" : "bg-blue-600 hover:bg-blue-500";
 
-            data.items.forEach((item, index) => {
+            items.forEach((item, index) => {
                 const title = item.snippet.title;
                 const channel = item.snippet.channelTitle;
                 const thumb = item.snippet.thumbnails.medium.url;
@@ -2731,14 +2771,20 @@
             const autoPick = document.getElementById('autoPickFirst').checked;
             if (autoPick) {
                 document.getElementById('c_song').innerText = "กำลังค้นหาคลิป: " + songItem.song + "...";
-                let data = await fetchYouTubeSearch(songItem.song, 1);
+                let data = await fetchYouTubeSearch(songItem.song, 5);
                 if (myToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) return;
-                if (!data || !data.items || data.items.length === 0) {
-                    data = await fetchYouTubeSearch(songItem.song + " เพลง", 1);
+
+                const allowK = isKaraokeTitle(songItem.song);
+                const hasClean = data && data.items && data.items.some(it => allowK || !isKaraokeTitle(it?.snippet?.title, it?.snippet?.channelTitle));
+                if (!data || !data.items || data.items.length === 0 || !hasClean) {
+                    const retryData = await fetchYouTubeSearch(songItem.song + " Official", 5);
+                    if (myToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) return;
+                    if (retryData && retryData.items && retryData.items.length > 0) data = retryData;
                 }
-                if (myToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) return;
-                if (data && data.items && data.items.length > 0) {
-                    const vid = data.items[0].id.videoId;
+
+                const best = (data && data.items) ? pickBestMusicItem(data.items, songItem.song) : null;
+                if (best && best.id && best.id.videoId) {
+                    const vid = best.id.videoId;
                     assignedVideos[songItem.id] = { videoId: vid };
                     loadVideoToPlayer(vid, songItem.id, myToken);
                 } else {
