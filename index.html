@@ -879,11 +879,8 @@
                     <button type="button" onclick="saveSettings()" class="bg-blue-600 hover:bg-blue-500 border-0 text-white font-medium px-2.5 py-0.5 rounded text-[11px] transition-all ml-0.5 active:scale-95 cursor-pointer">บันทึก</button>
                 </div>
 
-                <button type="button" onclick="closeDjOverlay(false)" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 px-3 py-1 rounded-xl text-xs font-medium cursor-pointer" title="ย่อหน้าต่างดีเจ (เพลงยังเล่นต่อ)">
-                    ▁ ย่อหน้าต่าง
-                </button>
-                <button type="button" onclick="closeDjOverlay(true)" class="bg-rose-900/80 hover:bg-rose-700 border border-rose-700 text-white px-3 py-1 rounded-xl text-xs font-medium cursor-pointer" title="หยุดเพลงดีเจและปิดหน้าต่าง">
-                    ✕ หยุด & ปิด
+                <button type="button" onclick="closeDjOverlay()" class="bg-rose-900/80 hover:bg-rose-700 border border-rose-700 text-white px-3 py-1 rounded-xl text-xs font-medium cursor-pointer" title="หยุดเพลงดีเจและปิดหน้าต่าง">
+                    ✕ ปิดหน้าต่างดีเจ
                 </button>
             </div>
         </div>
@@ -1621,16 +1618,29 @@
             });
         }
 
+        let djPlayToken = 0;
+        function isDjOverlayHidden() {
+            const el = document.getElementById('djOverlay');
+            return !el || el.classList.contains('hidden');
+        }
+
         function stopDjPlayer() {
+            djPlayToken++;
             isDjReady = false;
             currentPlayingSongId = null;
             currentVipSong = null;
+            isPlayerReady = false;
             if (ytPlayer) {
                 try {
                     if (typeof ytPlayer.stopVideo === 'function') ytPlayer.stopVideo();
-                    else if (typeof ytPlayer.pauseVideo === 'function') ytPlayer.pauseVideo();
                 } catch (e) {}
+                try {
+                    if (typeof ytPlayer.destroy === 'function') ytPlayer.destroy();
+                } catch (e) {}
+                ytPlayer = null;
             }
+            const container = document.getElementById('ytPlayerContainer');
+            if (container) container.innerHTML = '';
             const ph = document.getElementById('playerPlaceholder');
             if (ph) ph.classList.remove('hidden');
             renderUI();
@@ -2178,12 +2188,10 @@
             }
         }
 
-        function closeDjOverlay(stopPlayback = false) {
+        function closeDjOverlay() {
             document.getElementById('djOverlay').classList.add('hidden');
             document.getElementById('djQueueAlertModal').classList.add('hidden');
-            if (stopPlayback) {
-                stopDjPlayer();
-            }
+            stopDjPlayer();
         }
 
         function initDjSettingsStorage() {
@@ -2254,8 +2262,9 @@
 
         async function playRandomBGM() {
             const autoPlay = document.getElementById('autoPlayNext').checked;
-            if (!isDjReady || !autoPlay || isVipMode) return;
+            if (!isDjReady || !autoPlay || isVipMode || isDjOverlayHidden()) return;
 
+            const myToken = djPlayToken;
             const randomSongTitle = getNextBgmTitle();
             currentVipSong = {
                 title: "🎧 ออโต้ดีเจ: " + randomSongTitle,
@@ -2269,14 +2278,15 @@
             document.getElementById('c_song').innerText = "กำลังค้นหาคลิป: " + randomSongTitle + "...";
 
             const data = await fetchYouTubeSearch(randomSongTitle, 1);
+            if (myToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) return;
             if (data && data.items && data.items.length > 0) {
                 const vid = data.items[0].id.videoId;
                 currentVipSong.videoId = vid;
-                loadVideoToPlayer(vid, null);
+                loadVideoToPlayer(vid, null, myToken);
             } else {
                 const fallbackVid = fallbackPlaylist[Math.floor(Math.random() * fallbackPlaylist.length)];
                 currentVipSong.videoId = fallbackVid;
-                loadVideoToPlayer(fallbackVid, null);
+                loadVideoToPlayer(fallbackVid, null, myToken);
             }
         }
 
@@ -2306,8 +2316,8 @@
             }
         }
 
-        function loadVideoToPlayer(videoId, songId = null) {
-            if (!isDjReady || !videoId) return;
+        function loadVideoToPlayer(videoId, songId = null, expectedToken = djPlayToken) {
+            if (expectedToken !== djPlayToken || !isDjReady || isDjOverlayHidden() || !videoId) return;
             currentPlayingSongId = songId;
 
             document.getElementById('playerPlaceholder').classList.add('hidden');
@@ -2322,10 +2332,11 @@
                     console.warn("Error using existing player:", err);
                 }
             }
-            mountYouTubePlayer(videoId);
+            mountYouTubePlayer(videoId, expectedToken);
         }
 
-        function mountYouTubePlayer(videoId) {
+        function mountYouTubePlayer(videoId, expectedToken = djPlayToken) {
+            if (expectedToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) return;
             const container = document.getElementById('ytPlayerContainer');
             if (window.YT && window.YT.Player) {
                 isPlayerReady = false;
@@ -2341,6 +2352,10 @@
                     },
                     events: {
                         'onReady': (event) => {
+                            if (expectedToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) {
+                                try { event.target.stopVideo(); event.target.destroy(); } catch (e) {}
+                                return;
+                            }
                             isPlayerReady = true;
                             try { event.target.playVideo(); } catch (e) {}
                         },
@@ -2349,7 +2364,7 @@
                     }
                 });
             } else {
-                setTimeout(() => mountYouTubePlayer(videoId), 400);
+                setTimeout(() => mountYouTubePlayer(videoId, expectedToken), 400);
             }
         }
 
@@ -2697,17 +2712,19 @@
         }
 
         async function handleNewCurrentSong(songItem) {
-            if (!songItem || !isDjReady) return;
+            if (!songItem || !isDjReady || isDjOverlayHidden()) return;
             if (currentPlayingSongId === songItem.id) return;
 
+            const myToken = djPlayToken;
+
             if (assignedVideos[songItem.id]) {
-                loadVideoToPlayer(assignedVideos[songItem.id].videoId, songItem.id);
+                loadVideoToPlayer(assignedVideos[songItem.id].videoId, songItem.id, myToken);
                 return;
             }
             const directId = extractVideoID(songItem.song);
             if (directId) {
                 assignedVideos[songItem.id] = { videoId: directId };
-                loadVideoToPlayer(directId, songItem.id);
+                loadVideoToPlayer(directId, songItem.id, myToken);
                 return;
             }
 
@@ -2715,17 +2732,19 @@
             if (autoPick) {
                 document.getElementById('c_song').innerText = "กำลังค้นหาคลิป: " + songItem.song + "...";
                 let data = await fetchYouTubeSearch(songItem.song, 1);
+                if (myToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) return;
                 if (!data || !data.items || data.items.length === 0) {
                     data = await fetchYouTubeSearch(songItem.song + " เพลง", 1);
                 }
+                if (myToken !== djPlayToken || !isDjReady || isDjOverlayHidden()) return;
                 if (data && data.items && data.items.length > 0) {
                     const vid = data.items[0].id.videoId;
                     assignedVideos[songItem.id] = { videoId: vid };
-                    loadVideoToPlayer(vid, songItem.id);
+                    loadVideoToPlayer(vid, songItem.id, myToken);
                 } else {
                     showToast(`⚠️ หาคลิป "${songItem.song}" ไม่พบ กำลังเปิดเพลงสำรอง...`, 'warning');
                     const fallbackVid = fallbackPlaylist[Math.floor(Math.random() * fallbackPlaylist.length)];
-                    loadVideoToPlayer(fallbackVid, songItem.id);
+                    loadVideoToPlayer(fallbackVid, songItem.id, myToken);
                 }
             }
         }
