@@ -533,6 +533,7 @@
                 <div class="clock">
                     <b id="clk">--:--:--</b>
                     <small id="dt"></small>
+                    <small id="clkSync" style="display:block;font-size:10px;color:#34d399;margin-top:1px">🇹🇭 เวลาไทย</small>
                 </div>
             </div>
         </header>
@@ -729,6 +730,10 @@
                 <div class="card set">
                     <label><input type="checkbox" id="cAuto"> เปิดการเล่นตามตารางเวลาอัตโนมัติ (ต้องเปิดหน้านี้ค้างไว้)</label>
                     <label><input type="checkbox" id="cSp"> แจ้งเวลาด้วยเสียงพูดภาษาไทย (2 รอบ)</label>
+                    <div style="margin:-6px 0 12px 24px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                        <span id="speechStatus" class="hint" style="margin:0">กำลังตรวจสอบเสียงพูดภาษาไทย...</span>
+                        <button type="button" class="b" id="bTestSay" style="padding:5px 12px;font-size:12px">▶ ทดสอบเสียงพูด</button>
+                    </div>
                     <label><input type="checkbox" id="cRgb"> เปิดไฟ RGB (ค่าเริ่มต้นปิด เพื่อความสุภาพเป็นทางการ)</label>
                     <label>ระดับเสียงออด/ไซเรน <input type="range" id="cVol" min="0" max="100"> <span id="vv" style="font-variant-numeric:tabular-nums"></span></label>
                     <label>
@@ -1408,15 +1413,106 @@
             });
         }
 
+        function getThaiVoice() {
+            if (!window.speechSynthesis || typeof speechSynthesis.getVoices !== 'function') return null;
+            const voices = speechSynthesis.getVoices() || [];
+            const thVoices = voices.filter(v =>
+                (v.lang && v.lang.toLowerCase().startsWith('th')) ||
+                /thai|ไทย|premwadee|niwat|pattara/i.test(v.name || '')
+            );
+            if (thVoices.length === 0) return null;
+            thVoices.sort((a, b) => {
+                const score = v => (/natural|online|google/i.test(v.name || '') ? 2 : 0) + (/premwadee|niwat/i.test(v.name || '') ? 1 : 0);
+                return score(b) - score(a);
+            });
+            return thVoices[0];
+        }
+
+        function updateSpeechStatusUI() {
+            const el = document.getElementById('speechStatus');
+            if (!el) return;
+            const tv = getThaiVoice();
+            if (tv) {
+                el.textContent = `🔊 เสียงพูดภาษาไทย: พร้อมใช้งาน (${tv.name})`;
+                el.style.color = '#34d399';
+            } else {
+                el.textContent = '⚠️ ไม่พบเสียงภาษาไทยในเบราว์เซอร์ (ใช้เสียงออนไลน์สำรอง / แนะนำเปิดผ่าน Microsoft Edge)';
+                el.style.color = '#fbbf24';
+            }
+        }
+
+        if (window.speechSynthesis && typeof speechSynthesis.addEventListener === 'function') {
+            speechSynthesis.addEventListener('voiceschanged', updateSpeechStatusUI);
+        }
+
+        function playOnlineThaiTTS(text) {
+            return new Promise(res => {
+                const urls = [
+                    `https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=th&client=gtx&q=${encodeURIComponent(text)}`,
+                    `https://translate.google.com/translate_tts?ie=UTF-8&tl=th&client=tw-ob&q=${encodeURIComponent(text)}`
+                ];
+                let idx = 0, a = null, settled = false;
+                const fin = () => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(tm);
+                    if (a) { try { a.pause(); a.removeAttribute('src'); } catch (e) {} }
+                    res();
+                };
+                const tm = setTimeout(fin, 9000);
+                stopFn = fin;
+
+                function tryNext() {
+                    if (settled || idx >= urls.length) { fin(); return; }
+                    a = new Audio();
+                    a.referrerPolicy = 'no-referrer';
+                    a.volume = cfg.vol / 100;
+                    a.src = urls[idx++];
+                    a.onended = fin;
+                    a.onerror = () => tryNext();
+                    a.play().catch(() => tryNext());
+                }
+                tryNext();
+            });
+        }
+
         function say(t) {
             return new Promise(res => {
-                if (!cfg.sp || !window.speechSynthesis) return res();
-                const u = new SpeechSynthesisUtterance(t);
-                u.lang = 'th-TH'; u.volume = cfg.vol / 100;
-                const tm = setTimeout(res, 9000);
-                u.onend = u.onerror = () => { clearTimeout(tm); res(); };
-                stopFn = () => { clearTimeout(tm); speechSynthesis.cancel(); res(); };
-                speechSynthesis.speak(u);
+                if (!cfg.sp) return res();
+                const tv = getThaiVoice();
+                if (tv && window.speechSynthesis) {
+                    let settled = false;
+                    const u = new SpeechSynthesisUtterance(t);
+                    u.voice = tv;
+                    u.lang = tv.lang || 'th-TH';
+                    u.volume = cfg.vol / 100;
+                    u.rate = 0.95;
+                    const tm = setTimeout(() => { if (!settled) { settled = true; res(); } }, 9000);
+                    u.onend = () => {
+                        if (settled) return;
+                        settled = true; clearTimeout(tm); res();
+                    };
+                    u.onerror = () => {
+                        if (settled) return;
+                        settled = true; clearTimeout(tm);
+                        playOnlineThaiTTS(t).then(res);
+                    };
+                    stopFn = () => {
+                        if (settled) return;
+                        settled = true; clearTimeout(tm);
+                        try { speechSynthesis.cancel(); } catch (e) {}
+                        res();
+                    };
+                    try {
+                        speechSynthesis.cancel();
+                        speechSynthesis.speak(u);
+                    } catch (e) {
+                        settled = true; clearTimeout(tm);
+                        playOnlineThaiTTS(t).then(res);
+                    }
+                } else {
+                    playOnlineThaiTTS(t).then(res);
+                }
             });
         }
 
@@ -1863,12 +1959,64 @@
         $('#cVol').oninput = e => { cfg.vol = +e.target.value; applyCfg(); };
         $('#cTh').onchange = e => { cfg.th = e.target.value; applyCfg(); };
 
-        /* Clock + Scheduler Tick */
+        /* Clock + Scheduler Tick (Asia/Bangkok Server Time) */
+        let serverTimeOffset = 0;
+        let isServerTimeSynced = false;
+
+        function getThailandTimeParts() {
+            const nowMs = Date.now() + serverTimeOffset;
+            const d = new Date(nowMs);
+            try {
+                const parts = new Intl.DateTimeFormat('en-US', {
+                    timeZone: 'Asia/Bangkok',
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                    weekday: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hourCycle: 'h23'
+                }).formatToParts(d);
+                const map = {};
+                parts.forEach(p => { map[p.type] = p.value; });
+                const wdMap = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
+                const hh = map.hour === '24' ? '00' : map.hour;
+                const mm = map.minute;
+                const ss = map.second;
+                return {
+                    hh, mm, ss,
+                    hm: `${hh}:${mm}`,
+                    dayIdx: wdMap[map.weekday] ?? J[d.getDay()],
+                    dd: map.day,
+                    mo: map.month,
+                    beYear: parseInt(map.year, 10) + 543
+                };
+            } catch (e) {
+                const bkk = new Date(nowMs + 7 * 3600000);
+                const hh = p2(bkk.getUTCHours()), mm = p2(bkk.getUTCMinutes()), ss = p2(bkk.getUTCSeconds());
+                return {
+                    hh, mm, ss,
+                    hm: `${hh}:${mm}`,
+                    dayIdx: J[bkk.getUTCDay()],
+                    dd: p2(bkk.getUTCDate()),
+                    mo: p2(bkk.getUTCMonth() + 1),
+                    beYear: bkk.getUTCFullYear() + 543
+                };
+            }
+        }
+
         let fired = '';
         function tick() {
-            const n = new Date(), hm = p2(n.getHours()) + ':' + p2(n.getMinutes());
-            $('#clk').textContent = hm + ':' + p2(n.getSeconds());
-            $('#dt').textContent = 'วัน' + D[J[n.getDay()]] + ' ' + p2(n.getDate()) + '/' + p2(n.getMonth() + 1) + '/' + (n.getFullYear() + 543);
+            const t = getThailandTimeParts();
+            const hm = t.hm;
+            $('#clk').textContent = hm + ':' + t.ss;
+            $('#dt').textContent = 'วัน' + D[t.dayIdx] + ' ' + t.dd + '/' + t.mo + '/' + t.beYear;
+            const syncEl = document.getElementById('clkSync');
+            if (syncEl) {
+                syncEl.textContent = isServerTimeSynced ? '🇹🇭 เวลาไทย (ซิงค์เซิร์ฟเวอร์)' : '🇹🇭 เวลาไทย (เวลาเครื่อง)';
+                syncEl.style.color = isServerTimeSynced ? '#34d399' : '#94a3b8';
+            }
 
             // ตรวจสอบเวลาหยุดของรายการที่กำลังรันอยู่
             if (curRun && curRun.end === hm) {
@@ -1891,9 +2039,9 @@
             }
 
             // ตรวจสอบเวลาเริ่มตามตาราง
-            const k = J[n.getDay()] + hm;
+            const k = t.dayIdx + hm;
             if (cfg.auto && k !== fired && isAppStarted) {
-                const it = (sch[J[n.getDay()]] || []).find(x => x.time === hm && !x.off);
+                const it = (sch[t.dayIdx] || []).find(x => x.time === hm && !x.off);
                 if (it) {
                     fired = k;
                     run(it);
@@ -2476,7 +2624,15 @@
                     timerLinksRef.set(links).catch(() => {});
                 }
             });
-            // 3. แสดงสถานะการเชื่อมต่อ Firebase
+            // 3. แสดงสถานะการเชื่อมต่อ Firebase และซิงค์เวลาเซิร์ฟเวอร์
+            db.ref('.info/serverTimeOffset').on('value', (snap) => {
+                const offset = snap.val();
+                if (typeof offset === 'number') {
+                    serverTimeOffset = offset;
+                    isServerTimeSynced = true;
+                    tick();
+                }
+            });
             db.ref('.info/connected').on('value', (snap) => {
                 const badge = document.getElementById('realtimeBadge');
                 const txt = document.getElementById('rtText');
@@ -2696,6 +2852,20 @@
             listenTimeSettings();
             listenToQueueRealtime();
             listenTimerFirebase();
+            updateSpeechStatusUI();
+            const testSayBtn = document.getElementById('bTestSay');
+            if (testSayBtn) {
+                testSayBtn.onclick = () => {
+                    stopAll();
+                    const prevSp = cfg.sp;
+                    cfg.sp = true;
+                    status('🔊 กำลังทดสอบเสียงพูดภาษาไทย...', 1);
+                    say('ขณะนี้เวลา 12 นาฬิกา 30 นาที').then(() => {
+                        cfg.sp = prevSp;
+                        status('พร้อมใช้งาน');
+                    });
+                };
+            }
         }
 
         // Start clock immediately, but scheduler & Firebase wait for login
