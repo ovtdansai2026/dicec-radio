@@ -2849,8 +2849,6 @@
                     const isAssigned = assignedVideos[item.id];
                     const div = document.createElement('div');
                     div.className = "bg-slate-800/90 p-2.5 rounded-xl border border-slate-700/80 shadow-sm flex items-center justify-between gap-2 transition-all";
-                    const safeSong = (item.song || "").replace(/'/g, "\\'");
-
                     const isNextUp = (i === 0 && currentVipSong) ? `<span class="bg-blue-500 text-white text-[9px] px-1.5 py-0.5 rounded ml-1 animate-pulse">คิวถัดไป!</span>` : '';
                     const hasMsg = (item.msg && item.msg !== "-") ? `<p class="text-amber-300 text-[10px] mt-0.5 mb-0 truncate">💬 "${esc(item.msg)}"</p>` : '';
                     const isFirstInWaiting = (i === startIndex);
@@ -2872,9 +2870,9 @@
                                 <button type="button" onclick="swapQueueOrder(${i}, ${i - 1})" ${isFirstInWaiting ? 'disabled class="opacity-20 cursor-not-allowed bg-slate-800 border-0 text-gray-500 px-1.5 py-0.5 rounded text-[8px]"' : 'class="bg-slate-700 hover:bg-slate-600 border-0 text-blue-300 px-1.5 py-0.5 rounded text-[8px] active:scale-95 transition-all cursor-pointer"'} title="เลื่อนขึ้น">▲</button>
                                 <button type="button" onclick="swapQueueOrder(${i}, ${i + 1})" ${isLastInWaiting ? 'disabled class="opacity-20 cursor-not-allowed bg-slate-800 border-0 text-gray-500 px-1.5 py-0.5 rounded text-[8px]"' : 'class="bg-slate-700 hover:bg-slate-600 border-0 text-blue-300 px-1.5 py-0.5 rounded text-[8px] active:scale-95 transition-all cursor-pointer"'} title="เลื่อนลง">▼</button>
                             </div>
-                            <button type="button" onclick="openSearchModal(currentQueue[${i}], '${safeSong}')" title="เลือกคลิปล่วงหน้า" class="bg-slate-700 hover:bg-slate-600 border-0 text-blue-300 p-1.5 rounded-lg text-xs active:scale-95 cursor-pointer">🔍</button>
-                            <button type="button" onclick="copyTextToClipboard('${safeSong}', this)" title="คัดลอกชื่อเพลง" class="bg-slate-700 hover:bg-slate-600 border-0 text-gray-300 p-1.5 rounded-lg text-xs active:scale-95 cursor-pointer">📋</button>
-                            <button type="button" onclick="deleteQueueItem('${item.id}', '${safeSong}')" title="ลบคิวนี้" class="bg-rose-950/60 hover:bg-rose-900 border border-rose-800/40 text-rose-300 p-1.5 rounded-lg text-xs active:scale-95 cursor-pointer">🗑️</button>
+                            <button type="button" onclick="openSearchForQueueIndex(${i})" title="เลือกคลิปล่วงหน้า" class="bg-slate-700 hover:bg-slate-600 border-0 text-blue-300 p-1.5 rounded-lg text-xs active:scale-95 cursor-pointer">🔍</button>
+                            <button type="button" onclick="copyQueueSongByIndex(${i}, this)" title="คัดลอกชื่อเพลง" class="bg-slate-700 hover:bg-slate-600 border-0 text-gray-300 p-1.5 rounded-lg text-xs active:scale-95 cursor-pointer">📋</button>
+                            <button type="button" onclick="deleteQueueItemByIndex(${i})" title="ลบคิวนี้" class="bg-rose-950/60 hover:bg-rose-900 border border-rose-800/40 text-rose-300 p-1.5 rounded-lg text-xs active:scale-95 cursor-pointer">🗑️</button>
                         </div>
                     `;
                     nextQueueContainer.appendChild(div);
@@ -2882,6 +2880,19 @@
             } else {
                 nextQueueContainer.innerHTML = `<div class="text-center text-gray-500 py-10 text-xs">ยังไม่มีคิวต่อไป</div>`;
             }
+        }
+
+        function openSearchForQueueIndex(idx) {
+            const item = currentQueue[idx];
+            if (item) openSearchModal(item, item.song || '');
+        }
+        function copyQueueSongByIndex(idx, btn) {
+            const item = currentQueue[idx];
+            if (item) copyTextToClipboard(item.song || '', btn);
+        }
+        function deleteQueueItemByIndex(idx) {
+            const item = currentQueue[idx];
+            if (item) deleteQueueItem(item.id, item.song || '');
         }
 
         async function updateStatus(statusStr) {
